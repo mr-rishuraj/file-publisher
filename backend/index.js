@@ -6,7 +6,7 @@ import { supabase } from "./lib/supabase.js";
 
 const app = express();
 const PORT = 3000;
-const BUCKET = "pdfs";
+const PDF_BUCKET = "pdfs";
 const LINK_LIFETIME_SECONDS = 7*24*60*60;
 
 const upload = multer({
@@ -38,11 +38,11 @@ app.post("/api/publish-pdf", upload.single("pdf"), async (req, res) => {
     }
 
     // Random name, so the link can't be guessed.
-    const fileName = `${randomUUID()}.pdf`;
+    const storedFileName = `${randomUUID()}.pdf`;
 
     const { error: uploadError } = await supabase.storage
-        .from(BUCKET)
-        .upload(fileName, req.file.buffer, {
+        .from(PDF_BUCKET)
+        .upload(storedFileName, req.file.buffer, {
             contentType: "application/pdf",
         });
 
@@ -51,9 +51,9 @@ app.post("/api/publish-pdf", upload.single("pdf"), async (req, res) => {
         return res.status(500).json({ error: "Could not save the PDF. Please try again." });
     }
 
-    const { data, error: signError } = await supabase.storage
-        .from(BUCKET)
-        .createSignedUrl(fileName, LINK_LIFETIME_SECONDS);
+    const { data: signedUrlData, error: signError } = await supabase.storage
+        .from(PDF_BUCKET)
+        .createSignedUrl(storedFileName, LINK_LIFETIME_SECONDS);
 
     if (signError) {
         console.error("Creating signed URL failed:", signError.message);
@@ -61,7 +61,7 @@ app.post("/api/publish-pdf", upload.single("pdf"), async (req, res) => {
     }
 
     res.json({
-        url: data.signedUrl,
+        url: signedUrlData.signedUrl,
         expiresAt: new Date(Date.now() + LINK_LIFETIME_SECONDS * 1000).toISOString(),
     });
 });

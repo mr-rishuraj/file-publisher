@@ -16,11 +16,11 @@ Built with React and Tailwind on the frontend, and Node.js with Express on the b
 ## Project structure
 
 ```
-Skills from Resume/
+pdf-publisher/
   README.md             this file
   CODE_GUIDE.md         what each file and section does
-  resume-frontend/      React + Vite + Tailwind
-  resume-backend/       Express + Supabase
+  frontend/             React + Vite + Tailwind
+  backend/              Express + Supabase
 ```
 
 ## Requirements
@@ -34,11 +34,11 @@ Skills from Resume/
 ### 1. Backend
 
 ```bash
-cd resume-backend
+cd backend
 npm install
 ```
 
-Create a file named `.env` in `resume-backend/`:
+Create a file named `.env` in `backend/`:
 
 ```
 SUPABASE_URL=https://your-project-id.supabase.co
@@ -50,7 +50,7 @@ Never commit `.env`. It is listed in `.gitignore`.
 ### 2. Frontend
 
 ```bash
-cd resume-frontend
+cd frontend
 npm install
 ```
 
@@ -61,14 +61,14 @@ Open two terminals.
 **Terminal 1, backend** (runs on http://localhost:3000):
 
 ```bash
-cd resume-backend
+cd backend
 node index.js
 ```
 
 **Terminal 2, frontend** (runs on http://localhost:5173):
 
 ```bash
-cd resume-frontend
+cd frontend
 npm run dev
 ```
 
@@ -118,7 +118,7 @@ curl -F "pdf=@/path/to/file.pdf;type=application/pdf" http://localhost:3000/api/
 - **Health:** open http://localhost:3000/api/health in a browser.
 - **Publish:** choose a PDF in the frontend and click Publish. Then click **Open PDF**.
 - **Rejection:** try a `.txt` file renamed to `.pdf`, or a PDF over 5 MB. You should see an error message.
-- **Frontend build check:** run `npm run build` in `resume-frontend`.
+- **Frontend build check:** run `npm run build` in `frontend`.
 
 ## Limitations
 

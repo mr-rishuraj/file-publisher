@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-export default function FormOutput({ url, expiresAt }) {
+export default function PdfLinkCard({ url, expiresAt }) {
   const [copied, setCopied] = useState(false);
 
   async function handleCopy() {

@@ -1,21 +1,21 @@
 import { useState } from "react"
 
-export default function FormInput({ setPdf, onPublish, publishing, publishError }) {
+export default function PdfUploadForm({ setPdf, onPublish, publishing, publishError }) {
     const [fileName, setFileName] = useState("");
-    const [error, setError] = useState("");
+    const [fileError, setFileError] = useState("");
 
     function handleFileChange(e) {
         const selected = e.target.files[0]
         if (!selected) return
 
         if (selected.type !== "application/pdf") {
-            setError("Please choose a PDF file.")
+            setFileError("Please choose a PDF file.")
             setPdf(null)
             setFileName("")
             return
         }
 
-        setError("")
+        setFileError("")
         setFileName(selected.name)
         setPdf(selected)
     }
@@ -43,7 +43,7 @@ export default function FormInput({ setPdf, onPublish, publishing, publishError 
                     </label>
 
                     {fileName && <p className="mt-2 text-sm text-gray-700">Selected: {fileName}</p>}
-                    {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
+                    {fileError && <p className="mt-2 text-sm text-red-600">{fileError}</p>}
                 </div>
 
                 <button

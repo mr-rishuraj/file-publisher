@@ -8,16 +8,16 @@ This guide explains what each file and section does, and the main code used in i
   - [package.json and .env](#backend-config)
 - [Frontend](#frontend)
   - [main.jsx and App.jsx](#frontend-entry)
-  - [components/Form.jsx](#formjsx)
-  - [components/FormInput.jsx](#forminputjsx)
-  - [components/FormOutput.jsx](#formoutputjsx)
+  - [components/PdfPublisher.jsx](#pdfpublisherjsx)
+  - [components/PdfUploadForm.jsx](#pdfuploadformjsx)
+  - [components/PdfLinkCard.jsx](#pdflinkcardjsx)
   - [Config and unused files](#frontend-config)
 
 ---
 
 ## Backend
 
-Folder: `resume-backend/`
+Folder: `backend/`
 
 <a id="backendindexjs"></a>
 ### index.js
@@ -45,12 +45,12 @@ import { supabase } from "./lib/supabase.js";
 ```js
 const app = express();
 const PORT = 3000;
-const BUCKET = "pdfs";
+const PDF_BUCKET = "pdfs";
 const LINK_LIFETIME_SECONDS = 7*24*60*60;
 ```
 
 - `PORT` is the port the server listens on.
-- `BUCKET` is the Supabase bucket the PDFs are stored in. It must match the bucket name in Supabase.
+- `PDF_BUCKET` is the Supabase bucket the PDFs are stored in. It must match the bucket name in Supabase.
 - `LINK_LIFETIME_SECONDS` is 7 days in seconds, which is how long a link works.
 
 **3. Upload settings**
@@ -100,8 +100,8 @@ The route runs these steps in order:
 | Check a file arrived | `if (!req.file)` | Returns 400 if no file was sent |
 | Check it is a PDF | `mimetype === "application/pdf"` and the first five bytes are `%PDF-` | Returns 400 for other files. The header check catches renamed files |
 | Random name | `` `${randomUUID()}.pdf` `` | Makes the link impossible to guess |
-| Upload | `supabase.storage.from(BUCKET).upload(...)` | Saves the file in the bucket |
-| Create the link | `createSignedUrl(fileName, LINK_LIFETIME_SECONDS)` | Makes a link that expires |
+| Upload | `supabase.storage.from(PDF_BUCKET).upload(...)` | Saves the file in the bucket |
+| Create the link | `createSignedUrl(storedFileName, LINK_LIFETIME_SECONDS)` | Makes a link that expires |
 | Respond | `res.json({ url, expiresAt })` | Returns the link and its expiry time |
 
 The upload and link steps each check for errors. If one fails, the route logs the error on the server and returns a 500 message to the user.
@@ -149,7 +149,7 @@ export const supabase = createClient(
 
 ## Frontend
 
-Folder: `resume-frontend/`. Built with Vite, React, and Tailwind CSS.
+Folder: `frontend/`. Built with Vite, React, and Tailwind CSS.
 
 <a id="frontend-entry"></a>
 ### main.jsx and App.jsx
@@ -161,23 +161,23 @@ import './index.css'
 createRoot(document.getElementById('root')).render(<StrictMode><App /></StrictMode>)
 ```
 
-**App.jsx** only renders the form:
+**App.jsx** only renders the publisher component:
 
 ```jsx
 export default function App() {
-  return <Form />
+  return <PdfPublisher />
 }
 ```
 
-<a id="formjsx"></a>
-### components/Form.jsx
+<a id="pdfpublisherjsx"></a>
+### components/PdfPublisher.jsx
 
 This is the main component. It holds the state and talks to the backend. It does not render the form fields itself.
 
 **Constants:**
 
 ```js
-const API_URL = 'http://localhost:3000/api/publish-pdf';
+const PUBLISH_PDF_URL = 'http://localhost:3000/api/publish-pdf';
 ```
 
 The address of the publish route.
@@ -188,7 +188,7 @@ The address of the publish route.
 const [pdf, setPdf] = useState(null);          // the chosen PDF file
 const [publishing, setPublishing] = useState(false); // true while uploading
 const [publishError, setPublishError] = useState(''); // error text to show
-const [result, setResult] = useState(null);    // { url, expiresAt } after success
+const [publishedLink, setPublishedLink] = useState(null); // { url, expiresAt } after success
 ```
 
 **`handlePublish`:** runs when the user clicks Publish.
@@ -198,20 +198,20 @@ const [result, setResult] = useState(null);    // { url, expiresAt } after succe
 3. Builds a `FormData` object with the file under the key `pdf`.
 4. Sends a `POST` request with `fetch`.
 5. If the response is not OK, throws the server's error message.
-6. On success, stores the response in `result`.
+6. On success, stores the response in `publishedLink`.
 7. If the request never reached the server (a `TypeError`), shows "Cannot reach the server."
 8. In `finally`, sets `publishing` back to false.
 
 ```js
 const formData = new FormData();
 formData.append('pdf', pdf);
-const res = await fetch(API_URL, { method: 'POST', body: formData });
+const res = await fetch(PUBLISH_PDF_URL, { method: 'POST', body: formData });
 ```
 
-**Render:** passes the state and `handlePublish` to `FormInput`. Shows `FormOutput` only when `result` has a value.
+**Render:** passes the state and `handlePublish` to `PdfUploadForm`. Shows `PdfLinkCard` only when `publishedLink` has a value.
 
-<a id="forminputjsx"></a>
-### components/FormInput.jsx
+<a id="pdfuploadformjsx"></a>
+### components/PdfUploadForm.jsx
 
 The upload box and the Publish button. It holds only the local state it needs to display.
 
@@ -228,7 +228,7 @@ function handleFileChange(e) {
 
 - `e.target.files[0]` is the file the user picked.
 - The browser's file type is checked first, so a wrong file is rejected before any upload.
-- The file goes up to `Form.jsx` through `setPdf`.
+- The file goes up to `PdfPublisher.jsx` through `setPdf`.
 
 **Submit:**
 
@@ -253,8 +253,8 @@ The button is disabled while a publish is running, so it can't be clicked twice.
 
 **`noValidate` on the form:** this turns off the browser's own checks, so the form always submits.
 
-<a id="formoutputjsx"></a>
-### components/FormOutput.jsx
+<a id="pdflinkcardjsx"></a>
+### components/PdfLinkCard.jsx
 
 Shows the link after a successful publish.
 
@@ -294,5 +294,5 @@ Turns the ISO date from the server into a readable local date and time.
 - **index.html:** the page template that Vite fills with the app. It loads `public/favicon.svg` as the browser tab icon.
 - **eslint.config.js:** lint rules. Run `npm run lint` to check the code.
 - **src/App.css, src/assets/, public/icons.svg:** leftovers from the Vite template. Nothing imports them, so they can be deleted. Keep `public/favicon.svg`, since `index.html` uses it.
-- **README.md (in resume-frontend):** the default Vite template readme. It can be replaced or deleted.
+- **README.md (in frontend):** the default Vite template readme. It can be replaced or deleted.
 - **.gitignore:** keeps `node_modules` and `dist/` out of git.

@@ -1,14 +1,14 @@
 import { useState } from 'react';
-import FormInput from './FormInput';
-import FormOutput from './FormOutput';
+import PdfUploadForm from './PdfUploadForm';
+import PdfLinkCard from './PdfLinkCard';
 
-const API_URL = 'http://localhost:3000/api/publish-pdf';
+const PUBLISH_PDF_URL = 'http://localhost:3000/api/publish-pdf';
 
-export default function Form() {
+export default function PdfPublisher() {
     const [pdf, setPdf] = useState(null);
     const [publishing, setPublishing] = useState(false);
     const [publishError, setPublishError] = useState('');
-    const [result, setResult] = useState(null); // { url, expiresAt }
+    const [publishedLink, setPublishedLink] = useState(null); // { url, expiresAt }
 
     async function handlePublish() {
         if (publishing) return; // stops a double submit
@@ -20,20 +20,20 @@ export default function Form() {
 
         setPublishing(true);
         setPublishError('');
-        setResult(null);
+        setPublishedLink(null);
 
         try {
             const formData = new FormData();
             formData.append('pdf', pdf);
 
-            const res = await fetch(API_URL, { method: 'POST', body: formData });
+            const res = await fetch(PUBLISH_PDF_URL, { method: 'POST', body: formData });
             const data = await res.json();
 
             if (!res.ok) {
                 throw new Error(data.error || 'Publishing failed.');
             }
 
-            setResult(data);
+            setPublishedLink(data);
         } catch (err) {
             setPublishError(
                 err instanceof TypeError
@@ -48,13 +48,15 @@ export default function Form() {
     return (
         <div className="min-h-screen bg-gray-100 p-8">
             <div className="mx-auto max-w-xl space-y-6">
-                <FormInput
+                <PdfUploadForm
                     setPdf={setPdf}
                     onPublish={handlePublish}
                     publishing={publishing}
                     publishError={publishError}
                 />
-                {result && <FormOutput url={result.url} expiresAt={result.expiresAt} />}
+                {publishedLink && (
+                    <PdfLinkCard url={publishedLink.url} expiresAt={publishedLink.expiresAt} />
+                )}
             </div>
         </div>
     );
