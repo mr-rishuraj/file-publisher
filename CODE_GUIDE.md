@@ -6,6 +6,7 @@ This guide explains what each file and section does, and the main code used in i
   - [index.js](#backendindexjs)
   - [lib/supabase.js](#backendlibsupabasejs)
   - [package.json and .env](#backend-config)
+- [Database](#database)
 - [Frontend](#frontend)
   - [main.jsx and App.jsx](#frontend-entry)
   - [components/PdfPublisher.jsx](#pdfpublisherjsx)
@@ -22,7 +23,7 @@ Folder: `backend/`
 <a id="backendindexjs"></a>
 ### index.js
 
-This is the whole server. It has seven sections, in this order.
+This is the whole server. It has ten sections, in this order.
 
 **1. Imports**
 
@@ -30,15 +31,15 @@ This is the whole server. It has seven sections, in this order.
 import express from "express";
 import cors from "cors";
 import multer from "multer";
-import { randomUUID } from "crypto";
+import { randomUUID, randomBytes } from "crypto";
 import { supabase } from "./lib/supabase.js";
 ```
 
 - `express` runs the web server and defines routes.
 - `cors` lets the frontend (port 5173) call the backend (port 3000).
 - `multer` reads uploaded files from the request.
-- `randomUUID` creates the random file names.
-- `supabase` is the storage client from `lib/supabase.js`.
+- `randomUUID` creates random storage filenames; `randomBytes` creates 8-character URL-safe short codes.
+- `supabase` is the Storage + Postgres client from `lib/supabase.js`.
 
 **2. Constants**
 
@@ -47,13 +48,19 @@ const app = express();
 const PORT = 3000;
 const PDF_BUCKET = "pdfs";
 const LINK_LIFETIME_SECONDS = 7*24*60*60;
+const PUBLIC_BASE_URL = (process.env.PUBLIC_BASE_URL || `http://localhost:${PORT}`).replace(/\/$/, "");
+const SHORT_LINKS_TABLE = "short_links";
+const MAX_CODE_ATTEMPTS = 5;
 ```
 
 - `PORT` is the port the server listens on.
-- `PDF_BUCKET` is the Supabase bucket the PDFs are stored in. It must match the bucket name in Supabase.
-- `LINK_LIFETIME_SECONDS` is 7 days in seconds, which is how long a link works.
+- `PDF_BUCKET` is the Supabase Storage bucket the PDFs are stored in.
+- `LINK_LIFETIME_SECONDS` is 7 days in seconds, which is how long links work.
+- `PUBLIC_BASE_URL` is the domain prepended to `/p/<code>` (strips any trailing slash).
+- `SHORT_LINKS_TABLE` is the Supabase Postgres table storing short-link mappings.
+- `MAX_CODE_ATTEMPTS` is how many times `/api/shorten` retries if a generated code collides.
 
-**3. Upload settings**
+**3. Upload settings & helpers**
 
 ```js
 const upload = multer({
@@ -64,6 +71,8 @@ const upload = multer({
 
 - `memoryStorage()` keeps the file in memory. Nothing is written to the server's disk.
 - `fileSize` rejects any file over 5 MB.
+- `generateShortCode()` returns `randomBytes(6).toString("base64url")` (8 URL-safe characters).
+- `isAllowedPdfUrl(rawUrl)` parses the URL and checks that its origin matches `process.env.SUPABASE_URL` and its path starts with `/storage/v1/object/sign/pdfs/`, preventing open-redirect abuse.
 
 **4. Middleware**
 
@@ -72,7 +81,7 @@ app.use(cors());
 app.use(express.json());
 ```
 
-`cors()` allows requests from other origins, such as the frontend. `express.json()` parses JSON bodies. The publish route does not use JSON, but the setting is harmless.
+`cors()` allows requests from other origins, such as the frontend. `express.json()` parses JSON request bodies (used by `POST /api/shorten`).
 
 **5. Health route**
 
@@ -99,14 +108,40 @@ The route runs these steps in order:
 |---|---|---|
 | Check a file arrived | `if (!req.file)` | Returns 400 if no file was sent |
 | Check it is a PDF | `mimetype === "application/pdf"` and the first five bytes are `%PDF-` | Returns 400 for other files. The header check catches renamed files |
-| Random name | `` `${randomUUID()}.pdf` `` | Makes the link impossible to guess |
+| Random name | `` `${randomUUID()}.pdf` `` | Makes the storage path impossible to guess |
 | Upload | `supabase.storage.from(PDF_BUCKET).upload(...)` | Saves the file in the bucket |
-| Create the link | `createSignedUrl(storedFileName, LINK_LIFETIME_SECONDS)` | Makes a link that expires |
-| Respond | `res.json({ url, expiresAt })` | Returns the link and its expiry time |
+| Create the link | `createSignedUrl(storedFileName, LINK_LIFETIME_SECONDS)` | Makes a signed link that expires in 7 days |
+| Respond | `res.json({ url, expiresAt })` | Returns the original link and its expiry time |
 
-The upload and link steps each check for errors. If one fails, the route logs the error on the server and returns a 500 message to the user.
+**7. Shorten route**
 
-**7. Error handler and start**
+```js
+app.post("/api/shorten", async (req, res) => { ... });
+```
+
+Called on demand when the user clicks **Generate short link**.
+
+| Step | Purpose |
+|---|---|
+| Validate `url` with `isAllowedPdfUrl(url)` | Rejects non-Supabase or non-PDF URLs with `400` |
+| Validate & clamp `expiresAt` | Rejects missing/past dates (`400`) and caps expiry to 7 days |
+| Insert into `short_links` with retry loop | Generates an 8-char code; retries up to `MAX_CODE_ATTEMPTS` if Postgres returns `23505` (unique violation) |
+| Respond (`201`) | Returns `{ code, shortUrl, expires_at }` |
+
+**8. Redirect route**
+
+```js
+app.get("/p/:code", async (req, res) => { ... });
+```
+
+Resolves a short link when someone visits it:
+
+- Rejects malformed codes immediately with `404`.
+- Queries `short_links` with `.maybeSingle()` so missing rows (`data === null`) return `404` while real database errors return `500`.
+- If `expires_at` is in the past, returns `410 Gone`.
+- Otherwise sends a **`302` temporary redirect** to `target_url` (not `301`, so browsers don't permanently cache an expiring link).
+
+**9. Error handler and start**
 
 ```js
 app.use((err, req, res, next) => {
@@ -116,10 +151,16 @@ app.use((err, req, res, next) => {
     res.status(500).json({ error: "Upload failed." })
 })
 
-app.listen(PORT, ...)
+app.listen(PORT, (err) => {
+    if (err) {
+        console.error("Failed to start backend:", err.message);
+        process.exit(1);
+    }
+    console.log(`Backend is running on http://localhost:${PORT}`);
+});
 ```
 
-Express calls this function when multer throws an error. It turns the "file too large" error into a 413 response. Express requires all four parameters for an error handler, even the ones that are not used. `app.listen` starts the server.
+Express calls the error middleware when multer (or an async route) throws an error, turning `LIMIT_FILE_SIZE` into a `413`. In Express 5, `app.listen` passes startup errors (such as `EADDRINUSE`) to its callback, so checking `if (err)` prevents silent startup failures.
 
 <a id="backendlibsupabasejs"></a>
 ### lib/supabase.js
@@ -135,15 +176,31 @@ export const supabase = createClient(
 ```
 
 - `dotenv/config` loads the `.env` file into `process.env`.
-- `createClient` connects to your Supabase project. The URL and key come from `.env`.
-- The file is in its own folder so that `index.js` only imports the ready-made client.
+- `createClient` connects to your Supabase project (both Storage and Postgres).
+- The file is in its own folder so `index.js` only imports the ready-made client.
 
 <a id="backend-config"></a>
 ### package.json, .env and .gitignore
 
 - **package.json:** `"type": "module"` lets the project use `import`. Dependencies: `express`, `cors`, `multer`, `@supabase/supabase-js`, and `dotenv`. Run `npm install` after cloning.
-- **.env:** holds `SUPABASE_URL` and `SUPABASE_SERVICE_KEY`. Keep it private.
+- **.env:** holds `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, and optional `PUBLIC_BASE_URL`. Keep it private.
 - **.gitignore:** contains `node_modules` and `.env`, so dependencies and secrets are not committed.
+
+---
+
+<a id="database"></a>
+## Database
+
+Stored in Supabase Postgres in `public.short_links`:
+
+| Column | Type | Purpose |
+|---|---|---|
+| `code` | `text primary key` | Unique 8-character short ID (indexed automatically) |
+| `target_url` | `text not null` | Signed Supabase Storage URL |
+| `expires_at` | `timestamptz not null` | Expiry timestamp checked on every redirect |
+| `created_at` | `timestamptz not null default now()` | Creation timestamp |
+
+Row Level Security (RLS) is enabled with no public policies, so only the backend (`service_role`) can read or write rows.
 
 ---
 
@@ -172,127 +229,79 @@ export default function App() {
 <a id="pdfpublisherjsx"></a>
 ### components/PdfPublisher.jsx
 
-This is the main component. It holds the state and talks to the backend. It does not render the form fields itself.
+This is the main component. It holds all publish and shorten state and talks to the backend.
 
 **Constants:**
 
 ```js
-const PUBLISH_PDF_URL = 'http://localhost:3000/api/publish-pdf';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+const PUBLISH_PDF_URL = `${API_BASE_URL}/api/publish-pdf`;
+const SHORTEN_URL = `${API_BASE_URL}/api/shorten`;
 ```
 
-The address of the publish route.
+Reads the backend URL from `frontend/.env` (`VITE_API_BASE_URL`), falling back to `http://localhost:3000`.
 
 **State:**
 
 ```js
-const [pdf, setPdf] = useState(null);          // the chosen PDF file
-const [publishing, setPublishing] = useState(false); // true while uploading
-const [publishError, setPublishError] = useState(''); // error text to show
-const [publishedLink, setPublishedLink] = useState(null); // { url, expiresAt } after success
+const [pdf, setPdf] = useState(null);                 // the chosen PDF file
+const [publishing, setPublishing] = useState(false);  // true while uploading
+const [publishError, setPublishError] = useState(''); // upload error text
+const [publishedLink, setPublishedLink] = useState(null); // { url, expiresAt }
+
+const [shortUrl, setShortUrl] = useState('');         // generated short URL (on demand)
+const [shortening, setShortening] = useState(false);  // true while creating short link
+const [shortenError, setShortenError] = useState(''); // shorten error text
 ```
 
-**`handlePublish`:** runs when the user clicks Publish.
+**Handlers:**
 
-1. Stops if a publish is already running.
-2. Shows an error if no PDF is chosen.
-3. Builds a `FormData` object with the file under the key `pdf`.
-4. Sends a `POST` request with `fetch`.
-5. If the response is not OK, throws the server's error message.
-6. On success, stores the response in `publishedLink`.
-7. If the request never reached the server (a `TypeError`), shows "Cannot reach the server."
-8. In `finally`, sets `publishing` back to false.
+- **`handleSelectPdf(selectedFile)`**: updates `pdf` and clears any previous `publishError`, `publishedLink`, `shortUrl`, and `shortenError`.
+- **`handlePublish()`**: uploads the PDF via `POST /api/publish-pdf` (`FormData`), safely parses JSON, and stores `{ url, expiresAt }` in `publishedLink`.
+- **`handleShorten()`**: triggered only when the user clicks **Generate short link**. Sends `POST /api/shorten` with `{ url, expiresAt }` as JSON, guards against double-submits, and stores `data.shortUrl`.
 
-```js
-const formData = new FormData();
-formData.append('pdf', pdf);
-const res = await fetch(PUBLISH_PDF_URL, { method: 'POST', body: formData });
-```
-
-**Render:** passes the state and `handlePublish` to `PdfUploadForm`. Shows `PdfLinkCard` only when `publishedLink` has a value.
+**Render:** passes `handleSelectPdf` and `handlePublish` to `PdfUploadForm`. Renders `PdfLinkCard` (keyed by `publishedLink.url` so copy state resets cleanly per PDF) whenever `publishedLink` exists.
 
 <a id="pdfuploadformjsx"></a>
 ### components/PdfUploadForm.jsx
 
-The upload box and the Publish button. It holds only the local state it needs to display.
+The upload box and the Publish button. It holds only the local display state (`fileName`, `fileError`).
 
 **File choice:**
 
 ```js
-function handleFileChange(e) {
-    const selected = e.target.files[0]
-    if (selected.type !== "application/pdf") { /* show error, clear the file */ }
-    setFileName(selected.name)
-    setPdf(selected)
-}
+const MAX_FILE_UPLOAD_SIZE = 5*1024*1024;
 ```
 
-- `e.target.files[0]` is the file the user picked.
-- The browser's file type is checked first, so a wrong file is rejected before any upload.
-- The file goes up to `PdfPublisher.jsx` through `setPdf`.
+- Checks `selected.type !== "application/pdf"` to reject non-PDF files immediately.
+- Checks `selected.size > MAX_FILE_UPLOAD_SIZE` to reject files over 5 MB before uploading.
+- Passes the valid file up to `PdfPublisher.jsx` through `setPdf`.
 
-**Submit:**
+**Submit & controls:**
 
-```js
-function handleSubmit(e) {
-    e.preventDefault()   // stop the page from reloading
-    onPublish()
-}
-```
-
-**Hidden file input:** the file input is hidden with `className="hidden"`. The text in the label, "Choose a PDF," acts as the button that opens the file picker.
-
-**Publish button:**
-
-```jsx
-<button type="submit" disabled={publishing}>
-  {publishing ? "Publishing..." : "Publish"}
-</button>
-```
-
-The button is disabled while a publish is running, so it can't be clicked twice.
-
-**`noValidate` on the form:** this turns off the browser's own checks, so the form always submits.
+- `handleSubmit` calls `e.preventDefault()` and `onPublish()`.
+- The `<input type="file">` is hidden; the `<label>` acts as the clickable picker.
+- The Publish button disables while `publishing` is true to prevent duplicate uploads.
+- `noValidate` turns off default browser validation so custom messages are always shown.
 
 <a id="pdflinkcardjsx"></a>
 ### components/PdfLinkCard.jsx
 
-Shows the link after a successful publish.
+Shows the original PDF link after publishing, plus an on-demand short-link section underneath.
 
-**Copy link:**
-
-```js
-async function handleCopy() {
-  await navigator.clipboard.writeText(url);
-  setCopied(true);
-  setTimeout(() => setCopied(false), 2000);
-}
-```
-
-Copies the link to the clipboard. The button shows "Copied!" for two seconds.
-
-**Open PDF:**
-
-```jsx
-<a href={url} target="_blank" rel="noreferrer">Open PDF</a>
-```
-
-Opens the PDF in a new tab. `rel="noreferrer"` stops the new page from accessing this page.
-
-**Expiry:**
-
-```js
-new Date(expiresAt).toLocaleString()
-```
-
-Turns the ISO date from the server into a readable local date and time.
+- **Original link section:** displays `url`, a **Copy link** button, and an **Open PDF** link (`target="_blank" rel="noreferrer"`).
+- **Short link section:** initially renders a **Generate short link** button (and any `shortenError`). Once `shortUrl` is returned, shows a read-only auto-selecting `<input>` with the short link, **Copy short link**, and **Open short link** — keeping both links visible.
+- **Clipboard & timer cleanup:** tracks `copiedTarget` (`'original' | 'short' | null`) so copying one link only flips that button to `"Copied!"`, wraps `navigator.clipboard.writeText` in `try/catch` with a fallback error (`copyError`), and clears its `setTimeout` via `useRef` + `useEffect` cleanup.
+- **Expiry:** formats `expiresAt` into a local date/time string via `new Date(expiresAt).toLocaleString()`.
 
 <a id="frontend-config"></a>
 ### Config files and unused files
 
 - **vite.config.js:** loads the React plugin and the Tailwind plugin (`@tailwindcss/vite`).
 - **src/index.css:** contains `@import "tailwindcss";`, which loads Tailwind.
-- **index.html:** the page template that Vite fills with the app. It loads `public/favicon.svg` as the browser tab icon.
+- **index.html:** the page template that Vite fills with the app (`<title>PDF Publisher</title>`). Loads `public/favicon.svg` as the tab icon.
+- **.env:** optional Vite config (`VITE_API_BASE_URL`). Ignored by git.
 - **eslint.config.js:** lint rules. Run `npm run lint` to check the code.
 - **src/App.css, src/assets/, public/icons.svg:** leftovers from the Vite template. Nothing imports them, so they can be deleted. Keep `public/favicon.svg`, since `index.html` uses it.
 - **README.md (in frontend):** the default Vite template readme. It can be replaced or deleted.
-- **.gitignore:** keeps `node_modules` and `dist/` out of git.
+- **.gitignore:** keeps `node_modules`, `dist/`, and `.env` out of git.

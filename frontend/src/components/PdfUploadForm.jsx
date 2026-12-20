@@ -1,5 +1,7 @@
 import { useState } from "react"
 
+const MAX_FILE_UPLOAD_SIZE = 5*1024*1024;
+
 export default function PdfUploadForm({ setPdf, onPublish, publishing, publishError }) {
     const [fileName, setFileName] = useState("");
     const [fileError, setFileError] = useState("");
@@ -13,6 +15,12 @@ export default function PdfUploadForm({ setPdf, onPublish, publishing, publishEr
             setPdf(null)
             setFileName("")
             return
+        }
+        if (selected.size > MAX_FILE_UPLOAD_SIZE){
+            setFileError("File is too large, max size allowed is 5 MB");
+            setPdf(null);
+            setFileName("");
+            return;
         }
 
         setFileError("")

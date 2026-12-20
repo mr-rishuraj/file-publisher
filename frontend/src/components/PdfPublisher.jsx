@@ -2,7 +2,9 @@ import { useState } from 'react';
 import PdfUploadForm from './PdfUploadForm';
 import PdfLinkCard from './PdfLinkCard';
 
-const PUBLISH_PDF_URL = 'http://localhost:3000/api/publish-pdf';
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000';
+const PUBLISH_PDF_URL = `${API_BASE_URL}/api/publish-pdf`;
+const SHORTEN_URL = `${API_BASE_URL}/api/shorten`;
 
 export default function PdfPublisher() {
     const [pdf, setPdf] = useState(null);
@@ -10,8 +12,20 @@ export default function PdfPublisher() {
     const [publishError, setPublishError] = useState('');
     const [publishedLink, setPublishedLink] = useState(null); // { url, expiresAt }
 
+    const [shortUrl, setShortUrl] = useState('');
+    const [shortening, setShortening] = useState(false);
+    const [shortenError, setShortenError] = useState('');
+
+    function handleSelectPdf(selectedFile) {
+        setPdf(selectedFile);
+        setPublishError('');
+        setPublishedLink(null);
+        setShortUrl('');
+        setShortenError('');
+    }
+
     async function handlePublish() {
-        if (publishing) return; // stops a double submit
+        if (publishing) return;
 
         if (!pdf) {
             setPublishError('Please choose a PDF file first.');
@@ -21,19 +35,30 @@ export default function PdfPublisher() {
         setPublishing(true);
         setPublishError('');
         setPublishedLink(null);
+        setShortUrl('');
+        setShortenError('');
 
         try {
             const formData = new FormData();
             formData.append('pdf', pdf);
 
             const res = await fetch(PUBLISH_PDF_URL, { method: 'POST', body: formData });
-            const data = await res.json();
+            let data = {};
+            try {
+                data = await res.json();
+            } catch {
+                // Non-JSON error response
+            }
 
             if (!res.ok) {
                 throw new Error(data.error || 'Publishing failed.');
             }
 
-            setPublishedLink(data);
+            if (!data.url) {
+                throw new Error('Server did not return a link.');
+            }
+
+            setPublishedLink({ url: data.url, expiresAt: data.expiresAt });
         } catch (err) {
             setPublishError(
                 err instanceof TypeError
@@ -45,17 +70,68 @@ export default function PdfPublisher() {
         }
     }
 
+    async function handleShorten() {
+        if (shortening || shortUrl || !publishedLink) return;
+
+        setShortening(true);
+        setShortenError('');
+
+        try {
+            const res = await fetch(SHORTEN_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    url: publishedLink.url,
+                    expiresAt: publishedLink.expiresAt,
+                }),
+            });
+
+            let data = {};
+            try {
+                data = await res.json();
+            } catch {
+                // Non-JSON error response
+            }
+
+            if (!res.ok) {
+                throw new Error(data.error || 'Could not generate a short link.');
+            }
+
+            if (!data.shortUrl) {
+                throw new Error('Server did not return a short link.');
+            }
+
+            setShortUrl(data.shortUrl);
+        } catch (err) {
+            setShortenError(
+                err instanceof TypeError
+                    ? 'Cannot reach the server. Is the backend running?'
+                    : err.message
+            );
+        } finally {
+            setShortening(false);
+        }
+    }
+
     return (
         <div className="min-h-screen bg-gray-100 p-8">
             <div className="mx-auto max-w-xl space-y-6">
                 <PdfUploadForm
-                    setPdf={setPdf}
+                    setPdf={handleSelectPdf}
                     onPublish={handlePublish}
                     publishing={publishing}
                     publishError={publishError}
                 />
                 {publishedLink && (
-                    <PdfLinkCard url={publishedLink.url} expiresAt={publishedLink.expiresAt} />
+                    <PdfLinkCard
+                        key={publishedLink.url}
+                        url={publishedLink.url}
+                        expiresAt={publishedLink.expiresAt}
+                        shortUrl={shortUrl}
+                        shortening={shortening}
+                        shortenError={shortenError}
+                        onShorten={handleShorten}
+                    />
                 )}
             </div>
         </div>

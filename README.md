@@ -1,17 +1,19 @@
 # PDF Publisher
 
-Upload a PDF and get a shareable link to it. The link expires after 7 days.
+Upload a PDF and get a shareable link to it — plus an optional short link on demand. Links expire after 7 days.
 
-Built with React and Tailwind on the frontend, and Node.js with Express on the backend. PDFs are stored in Supabase Storage.
+Built with React and Tailwind on the frontend, and Node.js with Express on the backend. PDFs are stored in Supabase Storage, and short links are stored in Supabase Postgres.
 
 ## How it works
 
-1. The user chooses a PDF in the browser.
+1. The user chooses a PDF in the browser (checked for PDF type and 5 MB max size).
 2. The user clicks **Publish**. The frontend sends the file to the backend.
-3. The backend checks that the file is a real PDF and under 5 MB.
+3. The backend checks that the file is a real PDF (`application/pdf` + `%PDF-` header) and under 5 MB.
 4. The backend uploads it to a private Supabase bucket called `pdfs`, under a random UUID name.
 5. The backend returns a signed link that expires in 7 days.
-6. The frontend shows the link, with **Copy link** and **Open PDF** buttons.
+6. The frontend shows the link, with **Copy link**, **Open PDF**, and **Generate short link** buttons.
+7. If the user clicks **Generate short link**, the backend saves an 8-character code in Supabase Postgres (`short_links`) and returns a short URL (`/p/<code>`). Both links stay visible.
+8. Opening `/p/<code>` looks up the code, checks its expiry, and redirects (`302`) to the signed PDF link.
 
 ## Project structure
 
@@ -26,12 +28,29 @@ pdf-publisher/
 ## Requirements
 
 - Node.js (LTS version)
-- A Supabase project with a **private** storage bucket named `pdfs`
+- A Supabase project with:
+  - A **private** storage bucket named `pdfs`
+  - A `short_links` table in Postgres (with RLS enabled)
 - A Supabase `service_role` key
 
 ## Setup
 
-### 1. Backend
+### 1. Supabase database
+
+In your Supabase **SQL Editor**, run:
+
+```sql
+create table public.short_links (
+  code text primary key,
+  target_url text not null,
+  expires_at timestamptz not null,
+  created_at timestamptz not null default now()
+);
+
+alter table public.short_links enable row level security;
+```
+
+### 2. Backend
 
 ```bash
 cd backend
@@ -40,18 +59,25 @@ npm install
 
 Create a file named `.env` in `backend/`:
 
-```
+```env
 SUPABASE_URL=https://your-project-id.supabase.co
 SUPABASE_SERVICE_KEY=your-service-role-key
+PUBLIC_BASE_URL=http://localhost:3000
 ```
 
 Never commit `.env`. It is listed in `.gitignore`.
 
-### 2. Frontend
+### 3. Frontend
 
 ```bash
 cd frontend
 npm install
+```
+
+Create a file named `.env` in `frontend/` (optional locally — defaults to `http://localhost:3000`):
+
+```env
+VITE_API_BASE_URL=http://localhost:3000
 ```
 
 ## Running it
@@ -113,22 +139,58 @@ Test it from the terminal:
 curl -F "pdf=@/path/to/file.pdf;type=application/pdf" http://localhost:3000/api/publish-pdf
 ```
 
+### `POST /api/shorten`
+
+Creates a short link for an existing signed PDF URL from your Supabase project. Send JSON with `url` and `expiresAt`.
+
+**Success (201):**
+
+```json
+{
+  "code": "a8K2mP9x",
+  "shortUrl": "http://localhost:3000/p/a8K2mP9x",
+  "expires_at": "2026-12-27T13:14:58.043Z"
+}
+```
+
+**Errors:**
+
+| Status | Message | Cause |
+|---|---|---|
+| 400 | Invalid PDF URL | Missing URL or URL does not belong to your Supabase `pdfs` signed bucket |
+| 400 | Invalid expiration time. | Missing, invalid, or past expiration date |
+| 500 | Could not create a short link. Please try again. | Database insert failed |
+| 500 | Could not generate a unique short link, pls try again later | Code collision retries exhausted |
+
+### `GET /p/:code`
+
+Redirects (`302`) to the target signed PDF URL for `code`.
+
+| Status | Response | Cause |
+|---|---|---|
+| 302 | Redirect to signed PDF URL | Valid, unexpired short code |
+| 404 | Short link not found. | Invalid format or unknown code |
+| 410 | This PDF link has expired. | Current time is past `expires_at` |
+| 500 | Could not resolve this link. Please try again. | Database lookup failed |
+
 ## Testing
 
 - **Health:** open http://localhost:3000/api/health in a browser.
-- **Publish:** choose a PDF in the frontend and click Publish. Then click **Open PDF**.
+- **Publish:** choose a PDF in the frontend and click **Publish**. Then click **Open PDF**.
+- **Short link:** click **Generate short link**, confirm both links appear, then click **Open short link** to verify the redirect.
+- **Invalid short code:** open http://localhost:3000/p/aaaaaaaa and verify a `404` response.
 - **Rejection:** try a `.txt` file renamed to `.pdf`, or a PDF over 5 MB. You should see an error message.
 - **Frontend build check:** run `npm run build` in `frontend`.
 
 ## Limitations
 
-- The links are signed URLs. Anyone who has a link can open the PDF until it expires.
-- The app does not keep a record of published PDFs. The link is shown once, after publishing.
-- The API address `http://localhost:3000` is hardcoded in the frontend, so it only works on your own computer.
+- Anyone who has a signed link or short link can open the PDF until it expires.
+- The frontend does not list previously published PDFs; links are shown right after publishing.
 - Only PDF files up to 5 MB are accepted.
 
 ## Security notes
 
 - The `service_role` key bypasses Supabase's access rules. It must stay on the backend and never appear in frontend code.
-- The bucket is private, so files are reachable only through signed links.
+- Both the `pdfs` storage bucket and the `short_links` table (via RLS) are private to the backend.
 - The backend checks both the browser's file type and the PDF header (`%PDF-`).
+- `POST /api/shorten` only accepts signed URLs belonging to your own Supabase `pdfs` bucket, preventing open-redirect abuse.
