@@ -38,6 +38,14 @@ app.post("/api/parse-resume", upload.single("resume"), (req,res) =>{
     })
 })
 
+// Handles errors thrown by multer, such as a file over the size limit.
+app.use((err, req, res, next) => {
+    if (err instanceof multer.MulterError && err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({ error: "File is too large. Maximum size is 5 MB." })
+    }
+    res.status(500).json({ error: "Upload failed." })
+})
+
 app.listen(PORT, ()=> {
     console.log("Backend is Running");
 })
